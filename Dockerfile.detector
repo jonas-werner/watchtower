@@ -1,0 +1,10 @@
+ARG DETECTOR_BASE=python:3.12-slim
+FROM ${DETECTOR_BASE}
+WORKDIR /opt/watchtower
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+COPY requirements-detector.txt .
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.8.0 torchvision==0.23.0
+RUN pip install --no-cache-dir -r requirements-detector.txt
+COPY app ./app
+ENV PYTHONUNBUFFERED=1 YOLO_CONFIG_DIR=/tmp OMP_NUM_THREADS=2
+CMD ["python", "-m", "app.detector"]

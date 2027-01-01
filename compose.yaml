@@ -1,0 +1,136 @@
+services:
+  web:
+    build:
+      context: .
+      args:
+        BASE_IMAGE: ${WEB_BASE:-python:3.12-slim}
+    restart: unless-stopped
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-8000}:8000"
+    environment:
+      CONFIG_PATH: /config/config.json
+      STATE_ROOT: /state
+      WATCHTOWER_KEY_FILE: /run/secrets/watchtower
+      LEGACY_ROOT: /legacy
+      GO2RTC_URL: http://stream:1984
+      TZ: ${TZ:-UTC}
+      STREAM_CONFIG_PATH: /config/imported-streams.json
+    volumes:
+      - ./.runtime/go2rtc.yaml:/config/imported-streams.json:ro
+      - ./.runtime/config.json:/config/config.json:ro
+      - ./.runtime/state:/state
+      - ./.runtime/credentials.key:/run/secrets/watchtower:ro
+      - ${LEGACY_ROOT:-./.runtime/legacy}:/legacy:ro
+    depends_on:
+      - stream
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    logging:
+      options: {max-size: "10m", max-file: "3"}
+  stream:
+    image: alexxit/go2rtc:1.9.14
+    restart: unless-stopped
+    volumes:
+      - ./.runtime/go2rtc.yaml:/config/go2rtc.yaml:ro
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:8555:8555/tcp"
+      - "${BIND_ADDRESS:-127.0.0.1}:8555:8555/udp"
+    logging:
+      options: {max-size: "10m", max-file: "3"}
+  detector:
+    profiles: ["detector"]
+    build:
+      context: .
+      dockerfile: Dockerfile.detector
+      args:
+        DETECTOR_BASE: ${DETECTOR_BASE:-python:3.12-slim}
+    restart: unless-stopped
+    env_file: ./.runtime/ntfy.env
+    environment:
+      CONFIG_PATH: /config/config.json
+      STATE_ROOT: /state
+      WATCHTOWER_KEY_FILE: /run/secrets/watchtower
+      LEGACY_ROOT: /legacy
+      PARCEL_TRIAL_CALL_LIMIT: ${PARCEL_TRIAL_CALL_LIMIT:-0}
+      PARCEL_DAILY_CALL_LIMIT: ${PARCEL_DAILY_CALL_LIMIT:-20}
+      PARCEL_MONTHLY_CALL_LIMIT: ${PARCEL_MONTHLY_CALL_LIMIT:-100}
+      GO2RTC_URL: http://stream:1984
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./.runtime/config.json:/config/config.json:ro
+      - ./.runtime/state:/state
+      - ./.runtime/credentials.key:/run/secrets/watchtower:ro
+      - ./.runtime/models:/models:ro
+      - ${LEGACY_ROOT:-./.runtime/legacy}:/legacy:ro
+    depends_on:
+      - stream
+    cpus: 2.0
+    mem_limit: 2g
+    logging:
+      options: {max-size: "10m", max-file: "3"}
+
+  maintenance:
+    profiles: ["maintenance"]
+    build: .
+    command: ["python", "-m", "app.maintenance"]
+    restart: unless-stopped
+    environment:
+      CONFIG_PATH: /config/config.json
+      STATE_ROOT: /state
+      WATCHTOWER_KEY_FILE: /run/secrets/watchtower
+      LEGACY_ROOT: /legacy
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./.runtime/config.json:/config/config.json:ro
+      - ./.runtime/credentials.key:/run/secrets/watchtower:ro
+      - ./.runtime/state:/state
+      - ./.runtime/incoming:/var/ftp
+      - ${LEGACY_ROOT:-./.runtime/legacy}:/legacy:ro
+    logging:
+      options: {max-size: "10m", max-file: "3"}
+
+  ingest:
+    profiles: ["ingest"]
+    build: ./services/ingest
+    environment:
+      CAMERA_NAMES: ${CAMERA_NAMES:-}
+      TZ: ${TZ:-UTC}
+    volumes:
+      - ./.runtime/incoming:/var/ftp
+      - ${LEGACY_ROOT:-./.runtime/legacy}:/archive
+    restart: on-failure:3
+    logging:
+      options: {max-size: "10m", max-file: "3"}
+
+  ftp:
+    profiles: ["ftp"]
+    build: ./services/ftp
+    env_file: ./.runtime/ftp.env
+    environment:
+      FTP_PASV_ADDRESS: ${BIND_ADDRESS:-127.0.0.1}
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:21:21"
+      - "${BIND_ADDRESS:-127.0.0.1}:21100-21110:21100-21110"
+    volumes:
+      - ./.runtime/incoming:/var/ftp
+    restart: on-failure:3
+    logging:
+      options: {max-size: "10m", max-file: "3"}
+
+  retention:
+    profiles: ["retention"]
+    build: ./services/retention
+    environment:
+      TZ: ${TZ:-UTC}
+      RETENTION_DRY_RUN: ${RETENTION_DRY_RUN:-true}
+      RETENTION_MIN_DAYS: ${RETENTION_MIN_DAYS:-7}
+      RETENTION_MIN_FREE_PERCENT: ${RETENTION_MIN_FREE_PERCENT:-10}
+      RETENTION_ARCHIVE_DAYS: ${RETENTION_ARCHIVE_DAYS:-90}
+    volumes:
+      - ${LEGACY_ROOT:-./.runtime/legacy}:/archive
+    restart: on-failure:3
+    logging:
+      options: {max-size: "10m", max-file: "3"}
